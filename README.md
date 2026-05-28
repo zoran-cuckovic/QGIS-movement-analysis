@@ -5,7 +5,13 @@
 
 The Movement Analysis plugin features raster based algorithms such as accumulated cost surface, least cost path and accumulated paths. The calculations are based on Scikit Image library, which should be installed in QGIS Python. This library enables rapid calculations on large datasets. 
 
-## Requirements
+## [NEW] Requirements for QGIS 4.x
+Featured algorithms run on Numba library, which is not included in regular QGIS installation. If missing, you should install the library with the following command 
+``` python -m pip install numba ```
+
+In Windows, this is executed in OSGeo4W Shell (see my tutorial : https://landscapearchaeology.org/2018/installing-python-packages-in-qgis-3-for-windows/). In Linux/Mac this should be done in the centralised package management unit.
+
+## Requirements for QGIS 3.x
 Featured algorithms run on Python Scikit-Image library, which is not included in regular QGIS installation. If missing, you should install the library with the following command 
 ``` pip --default-timeout=1000 install scikit-image```
 
