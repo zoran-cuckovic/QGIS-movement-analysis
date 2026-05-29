@@ -26,7 +26,6 @@ __author__ = 'Zoran Čučković'
 __date__ = '2024-05-17'
 __copyright__ = '(C) 2024 by Zoran Čučković'
 
-
 # noinspection PyPep8Naming
 def classFactory(iface):  # pylint: disable=invalid-name
     """Load MovementAnalysis class from file MovementAnalysis.
@@ -34,6 +33,5 @@ def classFactory(iface):  # pylint: disable=invalid-name
     :param iface: A QGIS interface instance.
     :type iface: QgsInterface
     """
-    #
     from .movement_analysis import MovementAnalysisPlugin
     return MovementAnalysisPlugin()

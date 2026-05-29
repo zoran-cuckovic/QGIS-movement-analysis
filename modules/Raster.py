@@ -19,7 +19,7 @@ email : /
 ***************************************************************************/
 """
 
-from PyQt5.QtCore import QCoreApplication
+from qgis.PyQt.QtCore import QCoreApplication
 from qgis.core import *
 from osgeo import gdal
 import numpy as np
@@ -65,7 +65,9 @@ class Raster:
         #adfGeoTransform[5] /* n-s pixel resolution */
 
         gt=gdal_raster.GetGeoTransform()
-        self.pix = gt[1] 
+        
+        self.pix_x, self.pix_y = abs(gt[1]), abs(gt[5]) 
+        self.pix = self.pix_x #for compatibility with older code ...
                 
         raster_x_min = gt[0]
         raster_y_max = gt[3] # it's top left y, so maximum!
@@ -130,6 +132,8 @@ class Raster:
 
     def set_master_window (self, radius,
                            size_factor = 1,
+                           distance = False,
+                           angles = False,
                            curvature=False,
                            refraction =0,
                            background_value=0,
@@ -146,15 +150,15 @@ class Raster:
         self.initial_value=background_value
         self.pad= pad
         
-        
-        self.mx_dist = self.distance_matrix()
+        if distance:
+            self.mx_dist = self.distance_matrix()
 
         if curvature:
             self.curvature =  self.curvature_matrix(refraction)
         else:
             self.curvature = 0
 
-        self.angles = self.angular_matrix()
+        if angles: self.angles = self.angular_matrix()
         
     """
     Create the output file in memory and determine the mode of combining results
@@ -367,21 +371,23 @@ class Raster:
 ##        self.offset = (x_offset, y_offset)
 ##        self.win_offset= (x_offset_dist_mx, y_offset_dist_mx)
 ##        self.win_size = (window_size_x, window_size_y)
-
-    """
-    reads entire raster
-    """
+        return self.window
+   
     def open_raster (self):
         self.raster = self.rst.ReadAsArray().astype(float)
         return self.raster
+        """
+        reads entire raster
+        """
         
-    """
-    Insert a numpy matrix to the same place where data has been extracted.
-    Data can be added-up or chosen from highest/lowest values.
-    All parameteres are copied from class properties
-    because only one window is possible at a time.
-    """
+   
     def add_to_buffer(self, in_array, report = False):
+        """
+        Insert a numpy matrix to the same place where data has been extracted.
+        Data can be added-up or chosen from highest/lowest values.
+        All parameteres are copied from class properties
+        because only one window is possible at a time.
+        """
 
         try: in_array[self.mask] = self.fill
         except: pass #an array may be unmasked 
@@ -440,29 +446,74 @@ class Raster:
                 return (np.count_nonzero(m_in), m_in.size) 
     
         
+    def read_buffer(self, apply_mask=True, fill_value=None):
+        """
+        Read a windowed matrix from the buffer with a subset inside it,
+        matching the layout used in add_to_buffer.
+        
+        CANNOT USE SPECIFIC POINTS
     
-    """
-    Writing analysis result.
-     - If there is no result assigned to the class, it will produce an empty file.
-     - If there is no file name, it will write the result to previously created file. 
-       
-    """
+        Parameters:
+            apply_mask (bool): Whether to apply the stored mask.
+            fill_value (float or None): Fill value for areas outside the subset.
+                                        Defaults to self.fill if not given.
+    
+        Returns:
+            numpy.ndarray: Full window array with subset inserted.
+        """
+    
+        if fill_value is None:
+            fill_value = self.fill
+
+        # Create full window filled with fill_value
+        full_window = np.full(self.window.shape, fill_value)
+    
+        # Determine the subset slice inside the window
+        y_in = slice(*self.inside_window_slice[0])
+        x_in = slice(*self.inside_window_slice[1])
+    
+        # Read data from source
+        if isinstance(self.result, np.ndarray):
+                        
+            data_subset = self.result[self.window_slice].copy()
+        else:
+            data_subset = self.gdal_output.ReadAsArray(*self.gdal_slice).astype(float)
+    
+        # Apply mask if needed
+        if apply_mask and hasattr(self, "mask") and self.mask is not None:
+            try:
+                data_subset[self.mask] = fill_value
+            except:
+                pass  # Incompatible mask or unmasked array
+    
+        # Place the subset in the correct position inside full window
+        full_window[y_in, x_in] = data_subset
+    
+        return full_window
+
     def write_output (self, file_name=None,
                      no_data = np.nan,
                      dataFormat = gdal.GDT_Float32):
+        """
+        Writing analysis result.
+         - If there is no result assigned to the class, it will produce an empty file.
+         - If there is no file name, it will write the result to previously created file. 
+           
+        """
 
-        if file_name:
-            
+        if file_name: self.output = file_name
+        
+        if self.output :
             
             driver = gdal.GetDriverByName('GTiff')
-            ds = driver.Create(file_name, self.size[1], self.size[0], 1, dataFormat)
+            ds = driver.Create(self.output, self.size[1], self.size[0], 1, dataFormat)
             ds.SetProjection(self.crs)
             ds.SetGeoTransform(self.rst.GetGeoTransform())
-
-            ds.GetRasterBand(1).SetNoDataValue(no_data)           
-            ds.GetRasterBand(1).Fill(self.fill)
-            ds.FlushCache() #important, otherwise we need to delete ds, to force the flush!
-
+            ds.GetRasterBand(1).SetNoDataValue(no_data) 
+            try:
+                ds.GetRasterBand(1).Fill(self.fill)
+                ds.FlushCache() #important, otherwise we need to delete ds, to force the flush!
+            except: pass
             # for buffered operations (...hacky ...)
             self.gdal_output = ds           
       
@@ -476,10 +527,76 @@ class Raster:
         except: pass
     
 
-       
+    def span_window_not_used (point1, point2, padding_ratio):
+           """
+           ==> open a window between two points
+           points as lists [x,y]
+           padding ratio : in terms of distance (0.5 : half distance etc.)
+           """
+
+           # Step 1: Center of the window (mean point)
+           center = (p1 + p2) // 2
+
+           # Step 2: Full span between points
+           span = np.abs(p2 - p1)
+
+           span +=  2 * span // padding
+
+           # Step 4: Compute window corners (top-left and bottom-right)
+           top_left = (center - span // 2).astype(int)
+           bottom_right = top_left + span
+           
+           return center, span //2
 
 	  
-
+    def merge_windows_NOT_IMPLEMENTED(w1, w2):
+        """
+        Sum two overlapping windows and place them in a common array.
+        
+        Parameters:
+        - w1, w2: two objects with attributes:
+            - window: the extracted window data
+            - gdal_slice: [x_offset, y_offset, width, height] relative to the main array
     
+        Returns:
+        - combined_array: summed array of appropriate size
+        - combined_offset: (x, y) offset of the top-left corner in the original raster
+        """
+        # Unpack slice data
+        x1, y1, w1_w, w1_h = w1.gdal_slice
+        x2, y2, w2_w, w2_h = w2.gdal_slice
+    
+        # Determine overall bounding box
+        x_min = min(x1, x2)
+        y_min = min(y1, y2)
+        x_max = max(x1 + w1_w, x2 + w2_w)
+        y_max = max(y1 + w1_h, y2 + w2_h)
+    
+        total_w = x_max - x_min
+        total_h = y_max - y_min
+    
+        # Initialize combined array
+        combined_array = np.zeros((total_h, total_w), dtype=float)
+    
+        # Compute placement of each window in combined array
+        w1_x_in = x1 - x_min
+        w1_y_in = y1 - y_min
+        w2_x_in = x2 - x_min
+        w2_y_in = y2 - y_min
+    
+        # Add first window
+        combined_array[
+            w1_y_in:w1_y_in + w1_h,
+            w1_x_in:w1_x_in + w1_w
+        ] += w1.window[:w1_h, :w1_w]  # in case padding was larger
+    
+        # Add second window
+        combined_array[
+            w2_y_in:w2_y_in + w2_h,
+            w2_x_in:w2_x_in + w2_w
+        ] += w2.window[:w2_h, :w2_w]
+    
+        return combined_array, (x_min, y_min)
+        
         
 

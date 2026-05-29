@@ -21,7 +21,9 @@
  *                                                                         *
  ***************************************************************************/
 """
-
+"""
+TODO : test the small label first algorithm ()
+"""
 __author__ = 'Zoran Čučković'
 __date__ = '2024-05-17'
 __copyright__ = '(C) 2024 by Zoran Čučković'
@@ -51,13 +53,11 @@ from qgis.core import (QgsProcessing,
 from osgeo import gdal
 import numpy as np
     
-IMPORT_ERROR = False
-try: from skimage import graph
-except ImportError : IMPORT_ERROR = True 
 
 from .modules import Raster as rst 
 from .modules  import Points as pts
 from .modules import doNetworks as nt
+from .modules.numba_cost import accumulated_cost, backtrack
 
 
 class CostPath(QgsProcessingAlgorithm):
@@ -78,13 +78,10 @@ class CostPath(QgsProcessingAlgorithm):
 
     def initAlgorithm(self, config=None):
         
-        if IMPORT_ERROR :  raise Exception (
-                "Scikit Image not installed ! Cannot proceed further.")      
-        
         self.addParameter(
             QgsProcessingParameterRasterLayer(
                 self.FRICTION_SURF,
-                self.tr('Friction surface')
+                self.tr('Friction (cost) surface')
             ) )
         self.addParameter(
             QgsProcessingParameterFeatureSource(
@@ -147,15 +144,11 @@ class CostPath(QgsProcessingAlgorithm):
                         # 0 : single raster, 1 : addition, 2 : minimum, etc.
        # dem.set_buffer(mode=0, live_memory = True)
         
-        data = dem.open_raster() # entire raster !
-        # cannot handle 0
-        data[data < 0.000001]=0.000001
         
-        # handle noData (cause they're like 0 for scikit !)
-        # we *could* do this:  nodata_mask =  data == dem.nodata but nodata may not be assigned (nans etc)
-        data[(data>0) == False]= 9**99 # Nan always gives False
-            
-        print ("Bad cells count: ", np.count_nonzero([data<0.0001]))
+        dem.set_master_window ( min (radius, max(dem.size) * dem.pix), 
+                               background_value = -1)
+        # window center
+        center = [dem.radius_pix, dem.radius_pix]
         
         #raster_y_min is broken !
         raster_x_min, raster_y_max = dem.extent[0], dem.extent[3]
@@ -174,57 +167,60 @@ class CostPath(QgsProcessingAlgorithm):
                             QgsWkbTypes.LineString,
                             dep_pts.crs)
            
-               
-        # Specify the size of the cell
-        # cost = surface cost * cellsize
-        #SciKit calls this ANISOTROPIC : not true !! it's only geometric correction!
-        sample = (1.0, 1.0) # could be : (dem.pix, dem.pix) = pixel size x and y
-        lg = graph.MCP_Geometric (data)
-        
         dep_pts.network(dest_pts, override_radius_pix = radius/dem.pix)
         
         half_pix = dem.pix/2
+       
         cnt = 1
         for key, ob in dep_pts.pt.items():
             
-            pix_dep = [ob['pix_coord'][::-1]]
-            
-            pix_dest =[] 
-            for key, tg in ob['targets'].items() : 
-                
-                pix_dest += [ tg['pix_coord'][::-1]]
-            
-            if not pix_dest : continue # skip if no destinations
+            pix_dep = ob['pix_coord']
+                       
+            if not np.any(ob['targets']) : continue # skip if no destinations
                                              
-           
+                 
+            data = dem.open_window(pix_dep)
+        
+            # negative values not allowed ==> skipped
+            #data = np.where(data > 0, data, -1)
+            print ('start Numba')
        
             # Calculate the least-cost distance from the start cell to all other cells
-            lcd, backtrack = lg.find_costs(starts=pix_dep, ends = pix_dest) 
+            acc, back_raster, _ = accumulated_cost(data, center)
             
-# This is slow !?
-            for end in pix_dest:
-                #find traceback path
-                tcb = lg.traceback(end)
+            for key, tg in ob['targets'].items() : 
+                
+                end = tg['pix_coord'][::-1]
+            
+                # relative to the window
+                end = center + np.subtract(end , pix_dep[::-1])
+                # find traceback path
+                
+                tcb = backtrack(back_raster, end)
+                
+                # offset of the window from the main raster
+                line_pix = tcb + np.subtract(pix_dep[::-1], center)
+                
                 #to obtain geographical distance from pixelated :  * dem.pix)
-                # swap x/y ==> [:,::-1] 
-                line_pix = np.array(tcb)[:,::-1] * dem.pix 
-             
+                # swap x/y ==> [:,::-1] , for geographical coords
+                line_pix = line_pix[:,::-1]  * dem.pix 
+                                
                 line_pix[:,0] += raster_x_min + half_pix
                 line_pix[:,1] = raster_y_max - line_pix[:,1] - half_pix
-                
-               
+                                
+                             
                 feat = QgsFeature()
                 feat.setGeometry(QgsGeometry.fromPolyline([QgsPoint(*i) for i in line_pix]))
 
                 feat.setFields(qfields)
                 feat['Departure'] = ob["id"]
                 
-                #find matching target id (not guaranteed that scikit will be in order)
-                for key, tg in dest_pts.pt.items(): 
-                    if tg['pix_coord'][::-1] == end : break
+                #find matching target id 
+                # for key, tg in dest_pts.pt.items(): 
+                #     if tg['pix_coord'][::-1] == end : break
    
                 feat['Destination'] = tg['id']
-                feat['Cost'] =  float(lcd[end]) # the last point.                
+                feat['Cost'] =  float(acc[*end]) # the last point.                
            
                 sink.addFeature(feat, QgsFeatureSink.FastInsert) 
                 

@@ -49,14 +49,11 @@ from qgis.core import (QgsProcessing,
 from osgeo import gdal
 import numpy as np
 
-IMPORT_ERROR = False
-try: from skimage import graph
-except ImportError : IMPORT_ERROR = True  
-
 from .modules import Raster as rst 
 from .modules  import Points as pts
+from.modules.numba_cost import accumulated_cost, drainage
 
-def drainage(traceback_skimage):
+def drainage_NOT_USED(traceback_skimage):
     traceback = traceback_skimage
     # print (np.unravel_index(traceback + 1, (3,3)))
     
@@ -135,18 +132,15 @@ class CostSurface(QgsProcessingAlgorithm):
        ##Anisotropic=boolean False
        ##Anisotropic_DEM=raster 
     ANALYSIS_TYPES = ['Accumulated cost surface' , 'Accumulated paths']
-    COMBINE_MODES = ['exclusive', 'addition', 'min', 'max', 'average'] 
+    COMBINE_MODES = ['exclusive', 'sum', 'min', 'max', 'average'] 
        
 
     def initAlgorithm(self, config=None):
-    
-        if IMPORT_ERROR :  raise Exception (
-                "Scikit Image not installed ! Cannot proceed further.")   
         
         self.addParameter(
             QgsProcessingParameterRasterLayer(
                 self.FRICTION_SURF,
-                self.tr('Friction surface')
+                self.tr('Friction (cost) surface')
             ) )
         """
         self.addParameter(QgsProcessingParameterBoolean(
@@ -191,35 +185,35 @@ class CostSurface(QgsProcessingAlgorithm):
 
     def processAlgorithm(self, parameters, context, feedback):
         
-        
-        
         Anisotropic = 0 # NOT IMPLEMENTED
         
         Centripetal = 1
         Peripheric = 1
 
         friction = self.parameterAsRasterLayer(parameters,self.FRICTION_SURF, context)
-        points = self.parameterAsSource(parameters, self.POINTS, context)
-        #speed = self.parameterAsBool(parameters,self.SPEED_TOGGLE,context)
-        speed = False # NOT SMART !!
-        #thick = self.parameterAsBool(parameters,self.THICK,context)
-        radius = self.parameterAsInt(parameters,self.RADIUS,context)
-        inner_buffer = self.parameterAsInt(parameters,self.INNER_RADIUS,context)
-        analysis_type = self.parameterAsInt(parameters,self.ANALYSIS_TYPE,context)
-        cumul_mode = self.parameterAsInt(parameters,self.COMBINE_MODE,context)
         output_path = self.parameterAsOutputLayer(parameters,self.OUTPUT,context)
-    
+       
         dem = rst.Raster(friction.source(), output_path)
-               
+        
+        points = self.parameterAsSource(parameters, self.POINTS, context)
         points = pts.Points(points)
       #  points.clean_parameters()
         points.take(dem.extent, dem.pix)
         if points.count == 0:
-            err= "  \n ******* \n ERROR! \n No viewpoints in the chosen area!"
+            err= "  \n ******* \n ERROR! \n No destination/departure points in the chosen area!"
             feedback.reportError(err, fatalError = True)
             raise QgsProcessingException(err )   
         
         pt = points.pt # for convenience
+        
+ 
+        radius = self.parameterAsInt(parameters,self.RADIUS,context)
+        radius = min(radius, max(dem.size) * dem.pix) # reduce if unrealistic 
+        
+        inner_buffer = self.parameterAsInt(parameters,self.INNER_RADIUS,context)
+        analysis_type = self.parameterAsInt(parameters,self.ANALYSIS_TYPE,context)
+        cumul_mode = self.parameterAsInt(parameters,self.COMBINE_MODE,context)
+           
             
         # 0 : single raster, 1 : addition, 2 : minimum, etc.
         # average mode = SPECIAL
@@ -231,7 +225,8 @@ class CostSurface(QgsProcessingAlgorithm):
             dem_counter = rst.Raster(friction.source(), output_path)
             # Must be live memory (othewise writes to disk !)
             dem_counter.set_buffer(mode= 1, live_memory = True)
-            dem_counter.set_master_window(radius, background_value=0)
+            dem_counter.set_master_window(
+                radius, background_value=0, distance = True)
             dem_counter.set_mask(radius//dem.pix)
             
             # we assign an empty numpy matrix
@@ -240,16 +235,10 @@ class CostSurface(QgsProcessingAlgorithm):
             counter_mask = np.ones(dem_counter.window.shape)
             if inner_buffer:
                 counter_mask[dem_counter.mx_dist < inner_buffer/dem.pix]=0
-        
-        
-        # Specify the size of the cell
-        # cost = surface cost * cellsize
-        #SciKit calls this ANISOTROPIC : not true !! it's only geometric correction!
-        sample = (1,1) # could be : (dem.pix, dem.pix) = pixel size x and y
-        
+                
         
         if cumul_mode >= 1: #otherwise the entire raster 
-            dem.set_master_window(radius, background_value=0)
+            dem.set_master_window(radius, background_value=0, distance = True)
         
             dem.set_mask(radius//dem.pix) # pixelated radius...
             # can be adjusted individually, for each point - NOT USEFUL ?
@@ -257,15 +246,12 @@ class CostSurface(QgsProcessingAlgorithm):
         
             # We operate on standardised window size 
             # radius_pix is assiged upon set_master_window()
-            departs = [(dem.radius_pix, dem.radius_pix)]
+            departs = (dem.radius_pix, dem.radius_pix)
             
 
-            """                            
-            if Anisotropic: 
-                dem_aniso = rst.Raster(Anisotropic_DEM)
-                dem_aniso.set_master_window(radius_pix , background_value= 999999)
-            """
-           
+             # window center
+            center = [dem.radius_pix, dem.radius_pix]          
+                           
             for cnt, id1 in enumerate(pt):
                 
                 
@@ -273,44 +259,18 @@ class CostSurface(QgsProcessingAlgorithm):
                        #determine the standard window size
                          
                 
-                dem.open_window (pix_point) #"radius is set as master window
-                data= dem.window
+                data = dem.open_window (pix_point) #"radius is set as master window
+           
+                # negative values not authorised (skipped)
+                data = np.where(data > 0, data, -1)
+                                      
+                acc, traceback, zones = accumulated_cost(data, center)
                 
-                # cannot handle 0
-                data[data < 0.000001]=0.000001
-                
-                #REVERSE for speed (higher the better) === NOT USED =====
-               
-                #if speed : data = 1/data # NOT USED !!
-                
-                # handle noData (cause they're like 0 for scikit !)
-                # we *could* do this:  nodata_mask =  data == dem.nodata but nodata may not be assigned (nans etc)
-                data[(data>0) == False]= 9**99 # Nan always gives False
-                
-                print ("Bad cells count: " , np.count_nonzero([data<0.0001]))
-                
-                # From the cost-surface create a 'landscape graph' object which can then be
-                # analysed using least-cost modelling
-                
-                # if Anisotropic:
-                    
-                #    dem_aniso.open_window (pix_point)
-                # #graph.MCP_Geometric = isotropic!
-                #    lg = MCP_Aniso(dem_aniso.window , sampling=sample)
-                #    lg.assign_isotropic_cost(data)
-                   
-                # else: 
-                
-                lg = graph.MCP_Geometric (data )
-              
-                # Calculate the least-cost distance from the start cell to all other cells
-                lcd, traceback = lg.find_costs(starts=departs)
                 
                 if analysis_type == 1: #'DRAINAGE'
-                    
                     out = drainage (traceback)
-                                               
-                else: out = lcd
+                    
+                else: out = acc
                     
                     
                 if inner_buffer:
@@ -334,41 +294,37 @@ class CostSurface(QgsProcessingAlgorithm):
                      
                 if feedback.isCanceled(): return None
                 feedback.setProgress(int(cnt / points.count * 100))
-                
-                
+                     
             
         else: # EXCLUSIVE - NOT working for accumulation, not able to limit to a specific radius
             
             data = dem.open_raster()
-            # cannot handle 0 or No Data
-            data[data < 0.000001]=0.000001
+ 
+            # negative values not authorised (skipped)
+            data = np.where(data > 0, data, -1)
            
-            lg = graph.MCP_Geometric (data)
+            acc, traceback, zones = accumulated_cost(
+                data,  [pt[i]['pix_coord'][::-1] for i in pt])
+            # extract coord from dict ==> reverse x - y [::-1]
             
-            # !! distance mask not implemented (not existent in MCP ?)
-         
-            lcd, traceback = lg.find_costs(
-                starts= [pt[i]['pix_coord'][::-1] for i in pt])
-                # extract coord from dict ==> reverse x - y [::-1]
-        
-            dem.result = traceback 
-            traceback_path = output_path.replace('.','_traceback.')
-            dem.write_output(traceback_path)
+            
+            # dem.result = traceback 
+            # traceback_path = output_path.replace('.','_traceback.')
+            # dem.write_output(traceback_path)
             
             if analysis_type == 1: #'DRAINAGE'
-                
-                lcd = drainage (traceback)
+                for i in pt : 
+                    traceback[ pt[i]['pix_coord'][::-1] ]=-1
+                acc = drainage (traceback)
                                            
-            dem.result = lcd
-            
+            dem.result = traceback      
         
         if cumul_mode >= 4: # MUST BE IN LIVE MEMORY MODE
             
             dem.result/= dem_counter.result
-      
-        dem.write_output(output_path)
-        
-        
+                                    # unvisited cells = 1e30
+        dem.write_output(output_path, no_data= 1e30)
+            
     
         return {self.OUTPUT:output_path} 
 

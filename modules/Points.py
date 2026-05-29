@@ -354,7 +354,7 @@ class Points:
 
     TODO : use spatial indexing ... == use .take ??
     """
-    def network (self,targets, override_radius_pix=0):
+    def network (self,targets, override_radius_pix=0, reciprocity = False):
 
          for pt1 in self.pt:
 
@@ -385,6 +385,16 @@ class Points:
             for pt2, value in targets.pt.items():
 
                 id2 = targets.pt[pt2]["id"]
+                
+                if reciprocity: #avoid duplicates
+                    if isinstance(id1, str):
+                        id1_c = int.from_bytes(id1.encode('utf-8'), byteorder='big')
+                    else: id1_c= int(id1)
+                    if isinstance(id2, str):
+                        id2_c = int.from_bytes(id2.encode('utf-8'), byteorder='big')
+                    else: id2_c= int(id2)
+                    
+                    if id2_c >= id1_c : continue
 
                 x2, y2 = value["pix_coord"]
 

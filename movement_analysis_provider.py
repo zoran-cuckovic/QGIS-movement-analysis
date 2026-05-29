@@ -31,13 +31,14 @@ __copyright__ = '(C) 2024 by Zoran Čučković'
 __revision__ = '$Format:%H$'
 
 from qgis.core import QgsProcessingProvider
-from .cost_surface import CostSurface
-from .cost_path import CostPath
-from .cost_zones import CostZones
-from .install_scikit import InstallScikit
+
+import importlib
+
 # for the icon
 from os import path
-from PyQt5.QtGui import QIcon
+
+try: from PyQt6.QtGui import QIcon
+except ImportError : from PyQt.QtGui import QIcon
 
 
 class MovementAnalysisProvider(QgsProcessingProvider):
@@ -57,12 +58,28 @@ class MovementAnalysisProvider(QgsProcessingProvider):
 
     def loadAlgorithms(self):
         """
-        Loads all algorithms belonging to this provider.
+        Loads algorithms belonging to this provider.
         """
-        self.addAlgorithm(CostSurface())
-        self.addAlgorithm(CostPath())
-        self.addAlgorithm(CostZones())
-        self.addAlgorithm(InstallScikit())
+        # check for numba, otherwise it's a mess
+        if importlib.util.find_spec("numba") == None:
+            from  .install_numba import InstallNumba
+            self.addAlgorithm(InstallNumba())
+        else:   
+            from .cost_surface import CostSurface
+    
+            from .cost_path import CostPath
+            # pending
+            # from .cost_zones import CostZones
+            from .cost_corridor import CostCorridor
+           
+            from .slope_cost import SlopeCost
+            
+            self.addAlgorithm(CostSurface())
+            self.addAlgorithm(CostPath())
+         #   self.addAlgorithm(CostZones())
+            
+            self.addAlgorithm(CostCorridor())
+            self.addAlgorithm(SlopeCost())
 
     def id(self):
         """
