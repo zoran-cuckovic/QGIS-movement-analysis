@@ -317,7 +317,7 @@ class CostSurface(QgsProcessingAlgorithm):
                     traceback[ pt[i]['pix_coord'][::-1] ]=-1
                 acc = drainage (traceback)
                                            
-            dem.result = traceback      
+            dem.result = acc      
         
         if cumul_mode >= 4: # MUST BE IN LIVE MEMORY MODE
             
