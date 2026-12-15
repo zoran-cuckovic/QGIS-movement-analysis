@@ -17,14 +17,14 @@ import os
 # - on-the-fly edge weights (GRASS-style)
 # - predecessor directions stored
 #
-# Requirements
-# ------------
-# pip install numba numpy
-#
-# or in OSGeo4W shell:
-# python -m pip install numba
-#
 
+
+# quantisation
+Q = 1000000
+
+W1 = Q
+W2 = 1414214
+W5 = 2236068
 
 # ============================================================
 # Direction sets
@@ -52,25 +52,19 @@ def directions (knights_move = False):
     math.sqrt(2.0)], dtype=np.float32)
 
     if knights_move:
-        dirs +=[
-            (-2, -1),
-            (-2,  1),
-            (-1,  2),
-            ( 1,  2),
-            ( 2,  1),
-            ( 2, -1),
-            ( 1, -2),
-            (-1, -2)]
-        
-        weights += [
-            math.sqrt(5.0),
-            math.sqrt(5.0),
-            math.sqrt(5.0),
-            math.sqrt(5.0),
-            math.sqrt(5.0),
-            math.sqrt(5.0),
-            math.sqrt(5.0),
-            math.sqrt(5.0)]
+        knight_dirs = np.array([
+        (-2, -1), (-2, 1),
+        (-1, 2), (1, 2),
+        (2, 1), (2, -1),
+        (1, -2), (-1, -2)
+        ], dtype=np.int32)
+
+        dirs = np.concatenate((dirs, knight_dirs))
+
+        knight_weights = np.full(
+            8, math.sqrt(5.0), dtype=np.float32)
+
+        weights = np.concatenate((weights, knight_weights))
     return dirs, weights
 
 # ============================================================
@@ -418,6 +412,8 @@ def backtrack_path(
 @njit(cache=True)
 def accumulate_to_center(traceback, dirs):
     """
+    PROBLEM : knight's move can cross NODATA !
+    
     Accumulate upstream cell counts toward sinks using topological sort.
     
     traceback : 2-D int array, values 0-7 = D8 direction index, -1 = sink/nodata
@@ -439,9 +435,15 @@ def accumulate_to_center(traceback, dirs):
             k = traceback[r, c]
             if k < 0:
                 continue
+            
+            """
             k_rev = (k + 4) % 8                  # ← reversed direction
             nr = r + dirs[k_rev, 0]
             nc = c + dirs[k_rev, 1]
+            """
+            nr = r - dirs[k, 0] # new approach
+            nc = c - dirs[k, 1]
+
             if 0 <= nr < H and 0 <= nc < W:
                 in_deg[nr, nc] += 1
 
@@ -467,10 +469,14 @@ def accumulate_to_center(traceback, dirs):
         k = traceback[r, c]
         if k < 0:
             continue
-
+        """
         k_rev = (k + 4) % 8                      # ← same reversal
         nr = r + dirs[k_rev, 0]
         nc = c + dirs[k_rev, 1]
+        """
+        nr = r - dirs[k, 0] # new approach
+        nc = c - dirs[k, 1]
+        
         if not (0 <= nr < H and 0 <= nc < W):
             continue
 
