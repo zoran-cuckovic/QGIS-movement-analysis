@@ -252,3 +252,37 @@ def create_output_layer(path, crs, field_list, feature_type=QgsWkbTypes.Polygon)
     )
 
     return writer
+
+
+def quantize_costs(costs, scale=100000, nodata=-1):
+    """
+    Quantize raster costs into fixed-point int64 values.
+
+    Parameters
+    ----------
+    costs : np.ndarray
+        2D floating-point cost raster.
+    scale : int
+        Quantisation factor (default: 100000).
+    nodata : int or float
+        NoData value in the input raster.
+
+    Returns
+    -------
+    np.ndarray
+        Quantised int64 raster, with -1 for NoData.
+    """
+    if not isinstance(scale, (int, np.integer)) or scale <= 0:
+        raise ValueError("scale must be a positive integer")
+
+    costs = np.asarray(costs)
+
+    valid = np.isfinite(costs) & (costs != nodata)
+
+    if np.any(valid & (costs < 0)):
+        raise ValueError("Valid raster costs must be nonnegative")
+
+    result = np.full(costs.shape, -1, dtype=np.int64)
+
+    if np.any(valid):
+        values = costs[valid].astype(np.float64)
